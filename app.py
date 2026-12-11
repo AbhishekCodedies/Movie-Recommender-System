@@ -1,67 +1,194 @@
+
 import streamlit as st
 import pickle
 import pandas as pd
 import requests
+import os
+from pathlib import Path
+from sklearn.feature_extraction.text import CountVectorizer
+from sklearn.neighbors import NearestNeighbors
 
-def fetch_poste(movie_id):
-    responce = requests.get('https://api.themoviedb.org/3/movie/{}?api_key=8265bd1679663a7ea12ac168da84d2e8&language=en-US'.format(movie_id))
-    data = responce.json()
-    return "https://image.tmdb.org/t/p/w500/" + data['poster_path']
+# Page configuration
+st.set_page_config(
+    page_title="Movie Recommender System",
+    page_icon="🎬",
+    layout="wide"
+)
 
-#making recommend function
+BASE_DIR = Path(__file__).parent
+
+# Load TMDB API key securely
+try:
+    TMDB_API_KEY = st.secrets["TMDB_API_KEY"]
+except Exception:
+    TMDB_API_KEY = os.getenv("TMDB_API_KEY", "")
+
+
+# Load movie data
+@st.cache_resource
+def load_movies():
+    possible_files = ["movie_dict.pkl", "movie_list.pkl"]
+
+    for filename in possible_files:
+        file_path = BASE_DIR / filename
+
+        if file_path.exists():
+            with open(file_path, "rb") as file:
+                data = pickle.load(file)
+
+            if isinstance(data, pd.DataFrame):
+                df = data
+            else:
+                df = pd.DataFrame(data)
+
+            required_columns = ["title", "movie_id", "tags"]
+
+            for column in required_columns:
+                if column not in df.columns:
+                    raise ValueError(
+                        f"Required column '{column}' is missing "
+                        f"from {filename}"
+                    )
+
+            return df.reset_index(drop=True)
+
+    raise FileNotFoundError(
+        "Neither movie_dict.pkl nor movie_list.pkl was found."
+    )
+
+
+movies = load_movies()
+
+
+# Build recommendation model without similarity.pkl
+@st.cache_resource
+def build_model():
+
+    vectorizer = CountVectorizer(max_features=5000)
+
+    vectors = vectorizer.fit_transform(
+        movies["tags"].fillna("")
+    )
+
+    model = NearestNeighbors(
+        metric="cosine",
+        algorithm="brute"
+    )
+
+    model.fit(vectors)
+
+    return vectorizer, model
+
+
+vectorizer, model = build_model()
+
+
+# Fetch movie poster from TMDB
+@st.cache_data(ttl=3600)
+def fetch_poster(movie_id):
+
+    if not TMDB_API_KEY:
+        return None
+
+    url = f"https://api.themoviedb.org/3/movie/{movie_id}"
+
+    try:
+        response = requests.get(
+            url,
+            params={
+                "api_key": TMDB_API_KEY,
+                "language": "en-US"
+            },
+            timeout=10
+        )
+
+        response.raise_for_status()
+
+        data = response.json()
+        poster_path = data.get("poster_path")
+
+        if poster_path:
+            return (
+                "https://image.tmdb.org/t/p/w500"
+                + poster_path
+            )
+
+    except requests.RequestException:
+        return None
+
+    return None
+
+
+# Recommendation function
 def recommend(movie):
-    movie_index = movies[movies['title'] == movie].index[0] #its function that find index value from table
-    distances = similarity[movie_index] #measuring distance of array
-    # For next step we sort the list with emurate function so it convert with tuple 
-    # Then it will reverse the list and then its will give 5 simmilar cordinate suggestion using lambda function
-    movies_list = sorted(list(enumerate(distances)),reverse=True,key=lambda x:x[1])[1:6] 
-    
-    recommended_movie = []
-    recommended_movie_posters = []
-    for i in movies_list:
-    #now we are try to fetch the poster of movie with movie id
-        movie_id = movies.iloc[i[0]].movie_id
 
-        recommended_movie.append(movies.iloc[i[0]].title)
-        #fetch poster from API
-        recommended_movie_posters.append(fetch_poste(movie_id))
-    return recommended_movie,recommended_movie_posters
+    movie_index = movies[
+        movies["title"] == movie
+    ].index[0]
 
-# assign .pkl file to the frontend to show the list of titles of movies
-movies_dict = pickle.load(open('movie_dict.pkl','rb'))
-movies = pd.DataFrame(movies_dict)
-    
-#import statemnt for similarity
-similarity = pickle.load(open('similarity.pkl','rb'))
+    movie_tags = movies.iloc[movie_index]["tags"]
 
-# main heading for project
-st.title('Movie Recommender System')
+    movie_vector = vectorizer.transform([movie_tags])
 
-#creataing a search and selectbox two in one
-selected_movie_name = st.selectbox(
-'How Would you like to be contacted?',
-movies['title'].values) 
+    distances, indices = model.kneighbors(
+        movie_vector,
+        n_neighbors=min(6, len(movies))
+    )
 
-# adding button to the screen
-if st.button('Recommend'):
-    names,posters = recommend(selected_movie_name)
-    col1, col2, col3, col4, col5 = st.columns(5)
-    with col1:
-        st.text(names[0])
-        st.image(posters[0])
+    recommended_movies = []
 
-    with col2:
-        st.text(names[1])
-        st.image(posters[1])
+    for index in indices[0]:
 
-    with col3:
-        st.text(names[2])
-        st.image(posters[2])
+        if index == movie_index:
+            continue
 
-    with col4:
-        st.text(names[3])
-        st.image(posters[3])
-        
-    with col5:
-        st.text(names[4])
-        st.image(posters[4]) 
+        recommended_movies.append(index)
+
+        if len(recommended_movies) == 5:
+            break
+
+    return recommended_movies
+
+
+# Main application
+st.title("🎬 Movie Recommender System")
+
+st.write(
+    "Discover movies similar to your favourite movie!"
+)
+
+st.divider()
+
+selected_movie = st.selectbox(
+    "Select a Movie",
+    movies["title"].values
+)
+
+if st.button("Recommend Movies", type="primary"):
+
+    recommendations = recommend(selected_movie)
+
+    st.subheader("Recommended Movies")
+
+    columns = st.columns(5)
+
+    for i, movie_index in enumerate(recommendations):
+
+        movie_name = movies.iloc[movie_index]["title"]
+        movie_id = movies.iloc[movie_index]["movie_id"]
+
+        poster = fetch_poster(movie_id)
+
+        with columns[i]:
+            st.write(f"**{movie_name}**")
+
+            if poster:
+                st.image(poster, use_container_width=True)
+            else:
+                st.caption("Poster unavailable")
+
+if not TMDB_API_KEY:
+    st.info(
+        "Movie recommendations work without an API key. "
+        "Add your TMDB API key in Streamlit Secrets to display posters."
+    )
