@@ -1,1 +1,10 @@
 venv
+.env
+.vercel
+__pycache__/
+*.pyc
+
+# Large local model and datasets
+similarity.pkl
+tmdb_5000_movies.csv
+tmdb_5000_credits.csv

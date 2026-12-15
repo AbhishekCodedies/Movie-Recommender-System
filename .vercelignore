@@ -1,0 +1,12 @@
+app.py
+movies.pkl
+movie-recommender-system.ipynb
+Movie Recommender System Synopsis.pdf
+Procfile
+setup.sh
+.devcontainer
+README.md
+__pycache__
+*.pyc
+.env
+venv
